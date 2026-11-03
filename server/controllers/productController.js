@@ -133,6 +133,7 @@ exports.getProducts = async (req, res) => {
     }
 
     const products = await Product.find(query)
+      .select('-qrCode')
       .populate('category', 'name')
       .populate('brand', 'name')
       .sort({ barcodeValue: 1 })
@@ -182,7 +183,7 @@ exports.getProductByCodeOrBarcode = async (req, res) => {
     const product = await Product.findOne({
       $or: [{ code: codeVal }, { barcodeValue: codeVal }],
       status: 'Active'
-    }).populate('category', 'name');
+    }).select('-qrCode').populate('category', 'name');
 
     if (!product) {
       return res.status(404).json({ success: false, message: 'Product not found or inactive' });

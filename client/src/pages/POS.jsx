@@ -231,9 +231,9 @@ const POS = () => {
         return;
       }
 
-      const res = await API.get(`/products/scan/${targetValue.trim()}`);
+      const res = await API.get(`/products/scan/${encodeURIComponent(targetValue.trim())}`);
       if (res.data.success) {
-        await handleGridAdd(res.data.data);
+        await handleGridAdd(res.data.data, true);
       } else {
         triggerToast('Product not found or inactive', 'error');
       }
@@ -245,21 +245,24 @@ const POS = () => {
   };
 
   // Add via grid click
-  const handleGridAdd = async (prod) => {
+  const handleGridAdd = async (prod, isFresh = false) => {
     if (!warehouseId) {
       triggerToast('Please select a warehouse first!', 'error');
       return;
     }
 
     try {
-      const code = prod.barcodeValue || prod.code;
-      const res = await API.get(`/products/scan/${encodeURIComponent(code)}`);
-      if (!res.data.success) {
-        triggerToast('Product not found or inactive', 'error');
-        return;
+      let currentProduct = prod;
+      if (!isFresh) {
+        const code = prod.barcodeValue || prod.code;
+        const res = await API.get(`/products/scan/${encodeURIComponent(code)}`);
+        if (!res.data.success) {
+          triggerToast('Product not found or inactive', 'error');
+          return;
+        }
+        currentProduct = res.data.data;
       }
 
-      const currentProduct = res.data.data;
       const whStock = (currentProduct.warehouseStock || []).find((stock) => {
         const stockWarehouseId = typeof stock.warehouse === 'object'
           ? stock.warehouse?._id

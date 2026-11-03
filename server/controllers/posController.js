@@ -53,65 +53,24 @@ exports.createSale = async (req, res) => {
       return res.status(404).json({ success: false, message: 'Customer not found' });
     }
 
-    // Process each item, deduct stock, and build the items list for Sale model
+    // Load and validate all products together, then persist stock and logs in batches.
+    const productIds = [...new Set(items.map((item) => String(item.productId)))];
+    const products = await Product.find({ _id: { $in: productIds } });
+    const productsById = new Map(products.map((product) => [product._id.toString(), product]));
+    const quantityByProduct = new Map();
     const processedItems = [];
-    
+
     for (const item of items) {
       const { productId, price, quantity, tax: itemTax, discount: itemDiscount } = item;
       const qty = Number(quantity);
-
-      const product = await Product.findById(productId);
+      const product = productsById.get(String(productId));
       if (!product) {
         return res.status(404).json({ success: false, message: `Product not found: ${productId}` });
       }
 
-      // Check warehouse stock
-      const stockIndex = product.warehouseStock.findIndex(
-        (s) => s.warehouse.toString() === warehouseId
-      );
+      const totalQty = (quantityByProduct.get(String(productId)) || 0) + qty;
+      quantityByProduct.set(String(productId), totalQty);
 
-      if (stockIndex === -1 || product.warehouseStock[stockIndex].quantity < qty) {
-        return res.status(400).json({
-          success: false,
-          message: `Insufficient stock for product "${product.name}" in selected warehouse. Available: ${
-            stockIndex !== -1 ? product.warehouseStock[stockIndex].quantity : 0
-          }`
-        });
-      }
-
-      // Deduct stock from specific warehouse
-      const prevStock = product.warehouseStock[stockIndex].quantity;
-      product.warehouseStock[stockIndex].quantity -= qty;
-      const newStock = product.warehouseStock[stockIndex].quantity;
-
-      // Re-sum total product stock
-      product.stockQuantity = product.warehouseStock.reduce((acc, curr) => acc + curr.quantity, 0);
-      await product.save();
-
-      // Log Inventory Outward movement
-      const log = new InventoryLog({
-        product: product._id,
-        warehouse: warehouseId,
-        type: 'Stock Out',
-        quantity: -qty,
-        previousStock: prevStock,
-        newStock: newStock,
-        referenceId: invoiceNumber,
-        notes: `POS Sale: ${invoiceNumber}`,
-        createdBy: req.user ? req.user.id : null
-      });
-      await log.save();
-
-      // Trigger low-stock notification if needed
-      if (product.stockQuantity <= product.alertQuantity) {
-        const notif = new Notification({
-          message: `Low Stock Alert: Product "${product.name}" (${product.code}) has stock of ${product.stockQuantity}`,
-          type: 'Low Stock'
-        });
-        await notif.save();
-      }
-
-      // Build sale item object
       processedItems.push({
         product: productId,
         productName: product.name,
@@ -123,6 +82,53 @@ exports.createSale = async (req, res) => {
         total: (Number(price) - (Number(itemDiscount) || 0)) * qty * (1 + (Number(itemTax) || 0) / 100)
       });
     }
+
+    const inventoryLogs = [];
+    const lowStockNotifications = [];
+    for (const [productId, qty] of quantityByProduct) {
+      const product = productsById.get(productId);
+      const stockIndex = product.warehouseStock.findIndex(
+        (stock) => stock.warehouse.toString() === String(warehouseId)
+      );
+      const available = stockIndex === -1 ? 0 : product.warehouseStock[stockIndex].quantity;
+
+      if (stockIndex === -1 || available < qty) {
+        return res.status(400).json({
+          success: false,
+          message: `Insufficient stock for product "${product.name}" in selected warehouse. Available: ${available}`
+        });
+      }
+
+      const prevStock = available;
+      product.warehouseStock[stockIndex].quantity -= qty;
+      const newStock = product.warehouseStock[stockIndex].quantity;
+      product.stockQuantity = product.warehouseStock.reduce((total, stock) => total + stock.quantity, 0);
+
+      inventoryLogs.push({
+        product: product._id,
+        warehouse: warehouseId,
+        type: 'Stock Out',
+        quantity: -qty,
+        previousStock: prevStock,
+        newStock,
+        referenceId: invoiceNumber,
+        notes: `POS Sale: ${invoiceNumber}`,
+        createdBy: req.user ? req.user.id : null
+      });
+
+      if (product.stockQuantity <= product.alertQuantity) {
+        lowStockNotifications.push({
+          message: `Low Stock Alert: Product "${product.name}" (${product.code}) has stock of ${product.stockQuantity}`,
+          type: 'Low Stock'
+        });
+      }
+    }
+
+    await Promise.all(products.map((product) => product.save()));
+    await Promise.all([
+      inventoryLogs.length ? InventoryLog.insertMany(inventoryLogs) : Promise.resolve(),
+      lowStockNotifications.length ? Notification.insertMany(lowStockNotifications) : Promise.resolve()
+    ]);
 
     // 2. Adjust Customer outstanding balance if it was a credit sale or partial payment
     const diff = Number(grandTotal) - Number(amountPaid);

@@ -104,5 +104,6 @@ ProductSchema.pre('save', function(next) {
 ProductSchema.index({ createdAt: -1 });
 ProductSchema.index({ status: 1 });
 ProductSchema.index({ updatedAt: -1 });
+ProductSchema.index({ code: 1 }, { name: 'product_code_lookup' });
 
 module.exports = mongoose.model('Product', ProductSchema);

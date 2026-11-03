@@ -4,6 +4,7 @@ const morgan = require('morgan');
 const dotenv = require('dotenv');
 const path = require('path');
 const connectDB = require('./config/db');
+const Product = require('./models/Product');
 
 // Load environment variables
 dotenv.config();
@@ -17,6 +18,11 @@ connectDB().then(async () => {
     console.log('Successfully dropped unique code index from products collection.');
   } catch (err) {
     // Index might not exist, which is fine
+  }
+  try {
+    await Product.collection.createIndex({ code: 1 }, { name: 'product_code_lookup' });
+  } catch (err) {
+    console.error(`Could not create product code lookup index: ${err.message}`);
   }
   const reconcileStocks = require('./utils/stockReconciler');
   reconcileStocks();
