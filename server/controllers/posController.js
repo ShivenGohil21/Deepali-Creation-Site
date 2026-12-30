@@ -5,7 +5,7 @@ const InventoryLog = require('../models/InventoryLog');
 const Notification = require('../models/Notification');
 const { logAction } = require('../utils/auditLogger');
 const {
-  getCurrentIndianTimeFromApi,
+  getCurrentIndianTime,
   getSaleDateFields,
   getSaleTimestamp
 } = require('../utils/indiaDateTime');
@@ -32,7 +32,7 @@ exports.createSale = async (req, res) => {
   }
 
   try {
-    const currentTime = await getCurrentIndianTimeFromApi();
+    const currentTime = getCurrentIndianTime();
     const saleTimestamp = getSaleTimestamp(date, currentTime);
     const { saleDate, saleTime, saleMonth, saleYear } = getSaleDateFields(saleTimestamp);
 
@@ -130,8 +130,26 @@ exports.createSale = async (req, res) => {
       lowStockNotifications.length ? Notification.insertMany(lowStockNotifications) : Promise.resolve()
     ]);
 
+    const totalBill = Number(grandTotal);
+    const paidInput = Math.max(0, Number(amountPaid) || 0);
+    const effectivePaid = Math.min(paidInput, totalBill);
+    const dueAmount = Math.max(0, Number((totalBill - effectivePaid).toFixed(2)));
+    const paymentStatus = dueAmount <= 0 ? 'Paid' : (effectivePaid > 0 ? 'Partial' : 'Unpaid');
+
+    const initialPaymentHistory = effectivePaid > 0
+      ? [{
+          amount: effectivePaid,
+          paymentMethod: paymentMethod === 'Unpaid' ? 'Cash' : paymentMethod,
+          paymentDate: saleDate,
+          paymentTime: saleTime,
+          date: saleTimestamp,
+          notes: paymentStatus === 'Partial' ? 'Initial partial payment at checkout' : 'Full payment at checkout',
+          recordedBy: req.user ? req.user.id : null
+        }]
+      : [];
+
     // 2. Adjust Customer outstanding balance if it was a credit sale or partial payment
-    const diff = Number(grandTotal) - Number(amountPaid);
+    const diff = totalBill - paidInput;
     if (diff > 0 && customer.name !== 'Walk-in Customer') {
       customer.balance += diff;
       await customer.save();
@@ -150,10 +168,13 @@ exports.createSale = async (req, res) => {
       subTotal: Number(subTotal),
       tax: Number(tax) || 0,
       discount: Number(discount) || 0,
-      grandTotal: Number(grandTotal),
+      grandTotal: totalBill,
       paymentMethod,
+      paymentStatus,
       paymentDetails: paymentDetails || { cash: 0, upi: 0, card: 0 },
-      amountPaid: Number(amountPaid),
+      amountPaid: effectivePaid,
+      dueAmount,
+      paymentHistory: initialPaymentHistory,
       changeReturned: Number(changeReturned) || 0,
       createdBy: req.user ? req.user.id : null,
       saleDate,

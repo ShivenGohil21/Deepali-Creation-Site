@@ -4,7 +4,7 @@ const Customer = require('../models/Customer');
 const InventoryLog = require('../models/InventoryLog');
 const SaleReturn = require('../models/SaleReturn');
 const { logAction } = require('../utils/auditLogger');
-const { getSaleDateFields, getSaleTimestamp } = require('../utils/indiaDateTime');
+const { getCurrentIndianTime, getSaleDateFields, getSaleTimestamp } = require('../utils/indiaDateTime');
 
 // @desc    Get all sales
 // @route   GET /api/sales
@@ -478,16 +478,23 @@ exports.updateSale = async (req, res) => {
     }
 
     // Update Sale object
+    const updatedTotal = Number(grandTotal);
+    const updatedPaid = Math.min(Math.max(0, Number(amountPaid) || 0), updatedTotal);
+    const updatedDue = Math.max(0, Number((updatedTotal - updatedPaid).toFixed(2)));
+    const updatedStatus = updatedDue <= 0 ? 'Paid' : (updatedPaid > 0 ? 'Partial' : 'Unpaid');
+
     sale.customer = customerId;
     sale.warehouse = warehouseId;
     sale.items = processedItems;
     sale.subTotal = Number(subTotal);
     sale.tax = Number(tax) || 0;
     sale.discount = Number(discount) || 0;
-    sale.grandTotal = Number(grandTotal);
+    sale.grandTotal = updatedTotal;
     sale.paymentMethod = paymentMethod;
+    sale.paymentStatus = updatedStatus;
     sale.paymentDetails = paymentDetails || { cash: 0, upi: 0, card: 0 };
-    sale.amountPaid = Number(amountPaid);
+    sale.amountPaid = updatedPaid;
+    sale.dueAmount = updatedDue;
     sale.changeReturned = Number(changeReturned) || 0;
     sale.description = description || '';
     if (date) {
@@ -507,6 +514,107 @@ exports.updateSale = async (req, res) => {
     );
 
     res.status(200).json({ success: true, data: sale });
+  } catch (error) {
+    res.status(500).json({ success: false, message: error.message });
+  }
+};
+
+// @desc    Record an installment / due payment against a sale invoice
+// @route   POST /api/sales/:id/payments
+// @access  Private
+exports.recordSalePayment = async (req, res) => {
+  try {
+    const { amount, paymentMethod = 'Cash', date, notes = '' } = req.body;
+    const payAmount = Number(amount);
+
+    if (!Number.isFinite(payAmount) || payAmount <= 0) {
+      return res.status(400).json({ success: false, message: 'Payment amount must be greater than 0' });
+    }
+
+    const sale = await Sale.findById(req.params.id);
+    if (!sale) {
+      return res.status(404).json({ success: false, message: 'Sale invoice not found' });
+    }
+
+    const currentDue = Math.max(0, Number((sale.grandTotal - sale.amountPaid).toFixed(2)));
+    if (currentDue <= 0) {
+      return res.status(400).json({ success: false, message: 'This invoice is already fully paid' });
+    }
+
+    if (payAmount > currentDue + 0.01) {
+      return res.status(400).json({
+        success: false,
+        message: `Payment amount (₹${payAmount.toFixed(2)}) cannot exceed remaining due (₹${currentDue.toFixed(2)})`
+      });
+    }
+
+    const appliedAmount = Math.min(payAmount, currentDue);
+    const currentTime = getCurrentIndianTime();
+    const paymentTimestamp = getSaleTimestamp(date, currentTime);
+    const { saleDate: paymentDate, saleTime: paymentTime } = getSaleDateFields(paymentTimestamp);
+
+    const allowedMethod = ['Cash', 'UPI', 'Card', 'Mixed'].includes(paymentMethod)
+      ? paymentMethod
+      : 'Cash';
+
+    // Backfill initial payment into history for legacy partial sales if needed
+    if ((!sale.paymentHistory || sale.paymentHistory.length === 0) && sale.amountPaid > 0) {
+      sale.paymentHistory = [
+        {
+          amount: sale.amountPaid,
+          paymentMethod: sale.paymentMethod === 'Unpaid' ? 'Cash' : sale.paymentMethod,
+          paymentDate: sale.saleDate,
+          paymentTime: sale.saleTime,
+          date: sale.date,
+          notes: 'Initial payment at checkout',
+          recordedBy: sale.createdBy || null
+        }
+      ];
+    }
+
+    sale.paymentHistory.push({
+      amount: appliedAmount,
+      paymentMethod: allowedMethod,
+      paymentDate,
+      paymentTime,
+      date: paymentTimestamp,
+      notes: notes || '',
+      recordedBy: req.user ? req.user.id : null
+    });
+
+    sale.amountPaid = Number((sale.amountPaid + appliedAmount).toFixed(2));
+    sale.dueAmount = Math.max(0, Number((sale.grandTotal - sale.amountPaid).toFixed(2)));
+    sale.paymentStatus = sale.dueAmount <= 0 ? 'Paid' : 'Partial';
+
+    if (!sale.paymentDetails) {
+      sale.paymentDetails = { cash: 0, upi: 0, card: 0 };
+    }
+    if (allowedMethod === 'Cash') sale.paymentDetails.cash = (sale.paymentDetails.cash || 0) + appliedAmount;
+    if (allowedMethod === 'UPI') sale.paymentDetails.upi = (sale.paymentDetails.upi || 0) + appliedAmount;
+    if (allowedMethod === 'Card') sale.paymentDetails.card = (sale.paymentDetails.card || 0) + appliedAmount;
+
+    await sale.save();
+
+    const customer = await Customer.findById(sale.customer);
+    if (customer && customer.name !== 'Walk-in Customer') {
+      customer.balance = Math.max(0, Number((customer.balance - appliedAmount).toFixed(2)));
+      await customer.save();
+    }
+
+    await logAction(
+      req.user ? req.user.id : null,
+      req.user ? req.user.username : 'Admin',
+      'Record Sale Payment',
+      `Invoice ${sale.invoiceNumber}`,
+      `Recorded ₹${appliedAmount.toFixed(2)} via ${allowedMethod} (${sale.paymentStatus})`
+    );
+
+    const populatedSale = await Sale.findById(sale._id)
+      .populate('customer')
+      .populate('warehouse')
+      .populate('items.product', 'name code barcodeValue unit sellingPrice');
+
+    res.status(200).json({ success: true, data: populatedSale });
   } catch (error) {
     res.status(500).json({ success: false, message: error.message });
   }

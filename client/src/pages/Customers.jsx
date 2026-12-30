@@ -1,9 +1,9 @@
 import React, { useState, useEffect } from 'react';
 import { useSelector } from 'react-redux';
 import API from '../utils/api';
-import { Plus, Users, Search, Edit2, Trash2, Eye, X, Receipt } from 'lucide-react';
+import { Plus, Users, Search, Edit2, Trash2, Eye, X, Receipt, Wallet } from 'lucide-react';
 import Modal from '../components/Modal';
-import { formatIndianDate, formatIndianTime } from '../utils/dateTime';
+import { formatIndianDate, formatIndianTime, getIndianDateInputValue } from '../utils/dateTime';
 
 const Customers = () => {
   const { user } = useSelector((state) => state.auth);
@@ -20,6 +20,12 @@ const Customers = () => {
   // History data
   const [historyCustomer, setHistoryCustomer] = useState(null);
   const [customerSales, setCustomerSales] = useState([]);
+  const [payingSaleId, setPayingSaleId] = useState(null);
+  const [payAmount, setPayAmount] = useState('');
+  const [payMethod, setPayMethod] = useState('Cash');
+  const [payDate, setPayDate] = useState(getIndianDateInputValue());
+  const [payNotes, setPayNotes] = useState('');
+  const [savingPayment, setSavingPayment] = useState(false);
 
   // Form State
   const [formName, setFormName] = useState('');
@@ -128,10 +134,47 @@ const Customers = () => {
       if (res.data.success) {
         setHistoryCustomer(res.data.data);
         setCustomerSales(res.data.history || []);
+        setPayingSaleId(null);
         setShowHistoryModal(true);
       }
     } catch (err) {
       showMsg(err.message, 'error');
+    }
+  };
+
+  const handleOpenCustomerPay = (sale, due) => {
+    setPayingSaleId(sale._id);
+    setPayAmount(due.toFixed(2));
+    setPayMethod('Cash');
+    setPayDate(getIndianDateInputValue());
+    setPayNotes('');
+  };
+
+  const handleSubmitCustomerPay = async (e, saleId) => {
+    e.preventDefault();
+    const amount = Number(payAmount);
+    if (!amount || amount <= 0) {
+      showMsg('Please enter a valid payment amount', 'error');
+      return;
+    }
+
+    try {
+      setSavingPayment(true);
+      const res = await API.post(`/sales/${saleId}/payments`, {
+        amount,
+        paymentMethod: payMethod,
+        date: payDate,
+        notes: payNotes
+      });
+      if (res.data.success) {
+        showMsg(`Payment of ₹${amount.toFixed(2)} recorded`);
+        setPayingSaleId(null);
+        await Promise.all([fetchCustomers(), handleViewHistory(historyCustomer._id)]);
+      }
+    } catch (err) {
+      showMsg(err.response?.data?.message || err.message, 'error');
+    } finally {
+      setSavingPayment(false);
     }
   };
 
@@ -348,35 +391,142 @@ const Customers = () => {
         {historyCustomer && (
           <div className="space-y-4">
             {/* Invoices List */}
-            <div className="max-h-80 overflow-y-auto space-y-3 pr-1 text-xs">
+            <div className="max-h-96 overflow-y-auto space-y-3 pr-1 text-xs">
               {customerSales.length === 0 ? (
                 <div className="py-12 text-center text-slate-400">
                   No purchase transaction recorded for this customer.
                 </div>
               ) : (
-                customerSales.map((sale) => (
-                  <div 
-                    key={sale._id} 
-                    className="border border-slate-700/50 p-3.5 rounded-xl bg-slate-800/50 flex items-center justify-between hover:bg-slate-800 transition"
+                customerSales.map((sale) => {
+                  const total = Number(sale.grandTotal || 0);
+                  const paid = Number(sale.amountPaid || 0);
+                  const due = sale.dueAmount !== undefined
+                    ? Math.max(0, Number(sale.dueAmount))
+                    : Math.max(0, Number((total - paid).toFixed(2)));
+                  const status = sale.paymentStatus || (due <= 0 ? 'Paid' : (paid > 0 ? 'Partial' : 'Unpaid'));
+                  const statusClass =
+                    status === 'Paid'
+                      ? 'bg-emerald-500/15 text-emerald-400'
+                      : status === 'Partial'
+                        ? 'bg-amber-500/15 text-amber-400'
+                        : 'bg-red-500/15 text-red-400';
+
+                  return (
+                  <div
+                    key={sale._id}
+                    className="border border-slate-700/50 p-3.5 rounded-xl bg-slate-800/50 space-y-2.5 hover:bg-slate-800 transition"
                   >
-                    <div className="space-y-1">
-                      <div className="flex items-center space-x-1.5">
-                        <span className="p-1 bg-slate-700/50 rounded text-slate-400">
-                          <Receipt size={14} />
-                        </span>
-                        <span className="font-bold text-slate-200 font-mono text-[11px]">{sale.invoiceNumber}</span>
+                    <div className="flex items-center justify-between">
+                      <div className="space-y-1">
+                        <div className="flex items-center space-x-2">
+                          <span className="p-1 bg-slate-700/50 rounded text-slate-400">
+                            <Receipt size={14} />
+                          </span>
+                          <span className="font-bold text-slate-200 font-mono text-[11px]">{sale.invoiceNumber}</span>
+                          <span className={`px-2 py-0.5 rounded font-bold text-[10px] uppercase ${statusClass}`}>
+                            {status}
+                          </span>
+                        </div>
+                        <p className="text-slate-400 text-[10px]">
+                          Date: {formatIndianDate(sale.date)} | {formatIndianTime(sale.date)} | Pay Mode: {sale.paymentMethod}
+                        </p>
                       </div>
-                      <p className="text-slate-400 text-[10px]">
-                        Date: {formatIndianDate(sale.date)} | {formatIndianTime(sale.date)} | Pay Mode: {sale.paymentMethod}
-                      </p>
+
+                      <div className="text-right shrink-0 space-y-0.5">
+                        <p className="font-extrabold text-sm text-white">₹{total.toFixed(2)}</p>
+                        <p className="text-[10px] text-emerald-400">Paid: ₹{paid.toFixed(2)}</p>
+                        {due > 0 && (
+                          <div className="flex items-center justify-end space-x-2 pt-0.5">
+                            <span className="text-[10px] text-amber-400 font-bold">Due: ₹{due.toFixed(2)}</span>
+                            <button
+                              type="button"
+                              onClick={() => handleOpenCustomerPay(sale, due)}
+                              className="px-2 py-0.5 bg-amber-600 hover:bg-amber-500 text-white rounded text-[10px] font-bold flex items-center space-x-1"
+                            >
+                              <Wallet size={11} />
+                              <span>Pay</span>
+                            </button>
+                          </div>
+                        )}
+                      </div>
                     </div>
 
-                    <div className="text-right shrink-0">
-                      <p className="font-extrabold text-sm text-white">₹{sale.grandTotal.toFixed(2)}</p>
-                      <span className="text-[10px] text-slate-400">Paid: ₹{sale.amountPaid.toFixed(2)}</span>
-                    </div>
+                    {/* Payment Dates Record */}
+                    {sale.paymentHistory && sale.paymentHistory.length > 0 && (
+                      <div className="border-t border-slate-700/50 pt-2 space-y-1">
+                        <p className="text-[10px] font-bold uppercase text-slate-400 tracking-wider">Payment Dates Record</p>
+                        {sale.paymentHistory.map((p, idx) => (
+                          <div key={idx} className="flex items-center justify-between text-[11px] text-slate-300">
+                            <span>
+                              {formatIndianDate(p.date)} · {formatIndianTime(p.date)} ({p.paymentMethod})
+                              {p.notes ? ` — ${p.notes}` : ''}
+                            </span>
+                            <span className="font-bold text-emerald-400">+₹{Number(p.amount).toFixed(2)}</span>
+                          </div>
+                        ))}
+                      </div>
+                    )}
+
+                    {/* Inline Record Payment Form */}
+                    {payingSaleId === sale._id && (
+                      <form onSubmit={(e) => handleSubmitCustomerPay(e, sale._id)} className="border-t border-slate-700 pt-2.5 space-y-2">
+                        <div className="grid grid-cols-3 gap-2">
+                          <input
+                            type="date"
+                            required
+                            value={payDate}
+                            onChange={(e) => setPayDate(e.target.value)}
+                            className="bg-slate-900 border border-slate-700 rounded-lg py-1.5 px-2 text-[11px] text-slate-200"
+                          />
+                          <select
+                            value={payMethod}
+                            onChange={(e) => setPayMethod(e.target.value)}
+                            className="bg-slate-900 border border-slate-700 rounded-lg py-1.5 px-2 text-[11px] text-slate-200"
+                          >
+                            <option value="Cash">Cash</option>
+                            <option value="UPI">UPI</option>
+                            <option value="Card">Card</option>
+                          </select>
+                          <input
+                            type="number"
+                            step="0.01"
+                            min="0.01"
+                            max={due}
+                            required
+                            value={payAmount}
+                            onChange={(e) => setPayAmount(e.target.value)}
+                            className="bg-slate-900 border border-slate-700 rounded-lg py-1.5 px-2 text-[11px] text-white font-bold"
+                            placeholder="Amount"
+                          />
+                        </div>
+                        <div className="flex items-center space-x-2">
+                          <input
+                            type="text"
+                            value={payNotes}
+                            onChange={(e) => setPayNotes(e.target.value)}
+                            className="flex-1 bg-slate-900 border border-slate-700 rounded-lg py-1.5 px-2 text-[11px] text-slate-200"
+                            placeholder="Notes (e.g. Half payment / Full settlement)"
+                          />
+                          <button
+                            type="button"
+                            onClick={() => setPayingSaleId(null)}
+                            className="px-2.5 py-1.5 bg-slate-700 text-slate-300 rounded-lg text-[11px] font-semibold"
+                          >
+                            Cancel
+                          </button>
+                          <button
+                            type="submit"
+                            disabled={savingPayment}
+                            className="px-3 py-1.5 bg-emerald-600 hover:bg-emerald-500 text-white rounded-lg text-[11px] font-bold"
+                          >
+                            {savingPayment ? 'Saving...' : 'Save'}
+                          </button>
+                        </div>
+                      </form>
+                    )}
                   </div>
-                ))
+                  );
+                })
               )}
             </div>
 

@@ -71,8 +71,13 @@ const SaleSchema = new mongoose.Schema({
   },
   paymentMethod: {
     type: String,
-    enum: ['Cash', 'UPI', 'Card', 'Mixed'],
+    enum: ['Cash', 'UPI', 'Card', 'Mixed', 'Unpaid'],
     default: 'Cash'
+  },
+  paymentStatus: {
+    type: String,
+    enum: ['Paid', 'Partial', 'Unpaid'],
+    default: 'Paid'
   },
   paymentDetails: {
     cash: { type: Number, default: 0 },
@@ -83,6 +88,29 @@ const SaleSchema = new mongoose.Schema({
     type: Number,
     required: true
   },
+  dueAmount: {
+    type: Number,
+    default: 0
+  },
+  paymentHistory: [
+    {
+      amount: { type: Number, required: true },
+      paymentMethod: {
+        type: String,
+        enum: ['Cash', 'UPI', 'Card', 'Mixed'],
+        default: 'Cash'
+      },
+      paymentDate: { type: String, required: true },
+      paymentTime: { type: String, required: true },
+      date: { type: Date, default: Date.now },
+      notes: { type: String, default: '' },
+      recordedBy: {
+        type: mongoose.Schema.Types.ObjectId,
+        ref: 'User',
+        default: null
+      }
+    }
+  ],
   changeReturned: {
     type: Number,
     default: 0

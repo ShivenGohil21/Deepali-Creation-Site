@@ -1,6 +1,6 @@
 import React, { useState, useEffect } from 'react';
 import API from '../utils/api';
-import { ShoppingBag, Eye, RefreshCw, X, Printer, CheckCircle, AlertTriangle, Trash2, ArrowLeft, Edit, Plus, FileDown } from 'lucide-react';
+import { ShoppingBag, Eye, RefreshCw, X, Printer, CheckCircle, AlertTriangle, Trash2, ArrowLeft, Edit, Plus, FileDown, Wallet } from 'lucide-react';
 import Modal from '../components/Modal';
 import { formatIndianDate, formatIndianTime, getIndianDateInputValue } from '../utils/dateTime';
 
@@ -43,13 +43,14 @@ const Sales = () => {
     }
     
     // Create Excel friendly CSV
-    const headers = 'Product Code,Customer,Warehouse,Date,Time (AM/PM),Payment Method,Subtotal (₹),Tax (%),Discount (₹),Grand Total (₹),Amount Paid (₹),Status,Items\r\n';
+    const headers = 'Product Code,Customer,Warehouse,Date,Time (AM/PM),Payment Method,Payment Status,Subtotal (₹),Tax (%),Discount (₹),Grand Total (₹),Amount Paid (₹),Due Amount (₹),Items\r\n';
     const rows = itemsToExport.map(s => {
       const customerName = s.customer?.name || 'Walk-in Customer';
       const warehouseName = s.warehouse?.name || 'N/A';
       const itemsList = s.items?.map(it => `${it.productName} (x${it.quantity})`).join('; ') || 'N/A';
       const productCodes = s.items?.map(it => it.productCode).join('; ') || 'N/A';
-      return `"${productCodes}","${customerName.replace(/"/g, '""')}","${warehouseName.replace(/"/g, '""')}","${formatIndianDate(s.date)}","${formatIndianTime(s.date)}","${s.paymentMethod}",${s.subTotal},${s.tax},${s.discount},${s.grandTotal},${s.amountPaid},"${s.paymentStatus}","${itemsList.replace(/"/g, '""')}"`;
+      const { due, status } = getSalePaymentInfo(s);
+      return `"${productCodes}","${customerName.replace(/"/g, '""')}","${warehouseName.replace(/"/g, '""')}","${formatIndianDate(s.date)}","${formatIndianTime(s.date)}","${s.paymentMethod}","${status}",${s.subTotal},${s.tax},${s.discount},${s.grandTotal},${s.amountPaid},${due},"${itemsList.replace(/"/g, '""')}"`;
     }).join('\r\n');
 
     // UTF-8 BOM to prevent Excel encoding issues
@@ -98,9 +99,74 @@ const Sales = () => {
   const [showRefundModal, setShowRefundModal] = useState(false);
   const [refundQuantities, setRefundQuantities] = useState({}); // { itemId: quantityToReturn }
   const [saleReturns, setSaleReturns] = useState([]);
-  const [activeTab, setActiveTab] = useState('history'); // 'history' or 'returns'
+  const [activeTab, setActiveTab] = useState('history'); // 'history', 'unpaid', or 'returns'
   const [showReturnDetailModal, setShowReturnDetailModal] = useState(false);
   const [selectedReturn, setSelectedReturn] = useState(null);
+
+  // Record Payment Modal (for Unpaid / Partial sales)
+  const [showPaymentModal, setShowPaymentModal] = useState(false);
+  const [paymentTargetSale, setPaymentTargetSale] = useState(null);
+  const [payAmountInput, setPayAmountInput] = useState('');
+  const [payModeInput, setPayModeInput] = useState('Cash');
+  const [payDateInput, setPayDateInput] = useState(getIndianDateInputValue());
+  const [payNotesInput, setPayNotesInput] = useState('');
+  const [submittingPayment, setSubmittingPayment] = useState(false);
+
+  const getSalePaymentInfo = (sale) => {
+    const total = Number(sale?.grandTotal || 0);
+    const paid = Number(sale?.amountPaid || 0);
+    const due = sale?.dueAmount !== undefined
+      ? Math.max(0, Number(sale.dueAmount))
+      : Math.max(0, Number((total - paid).toFixed(2)));
+    const status = sale?.paymentStatus || (due <= 0 ? 'Paid' : (paid > 0 ? 'Partial' : 'Unpaid'));
+    return { total, paid, due, status };
+  };
+
+  const unpaidSales = sales.filter((s) => getSalePaymentInfo(s).due > 0);
+  const displayedSales = activeTab === 'unpaid' ? unpaidSales : sales;
+
+  const handleOpenRecordPayment = (sale) => {
+    const { due } = getSalePaymentInfo(sale);
+    setPaymentTargetSale(sale);
+    setPayAmountInput(due > 0 ? due.toFixed(2) : '');
+    setPayModeInput('Cash');
+    setPayDateInput(getIndianDateInputValue());
+    setPayNotesInput('');
+    setShowPaymentModal(true);
+  };
+
+  const handleSubmitSalePayment = async (e) => {
+    e.preventDefault();
+    if (!paymentTargetSale) return;
+    const amount = Number(payAmountInput);
+    if (!amount || amount <= 0) {
+      showMsg('Please enter a valid payment amount', 'error');
+      return;
+    }
+
+    try {
+      setSubmittingPayment(true);
+      const res = await API.post(`/sales/${paymentTargetSale._id}/payments`, {
+        amount,
+        paymentMethod: payModeInput,
+        date: payDateInput,
+        notes: payNotesInput
+      });
+      if (res.data.success) {
+        const updated = res.data.data;
+        setSales((prev) => prev.map((s) => (s._id === updated._id ? updated : s)));
+        if (selectedSale && selectedSale._id === updated._id) {
+          setSelectedSale(updated);
+        }
+        setShowPaymentModal(false);
+        showMsg(`Payment of ₹${amount.toFixed(2)} recorded! Status: ${updated.paymentStatus}`);
+      }
+    } catch (err) {
+      showMsg(err.response?.data?.message || err.message, 'error');
+    } finally {
+      setSubmittingPayment(false);
+    }
+  };
 
   const showMsg = (text, type = 'success') => {
     setMsg({ text, type });
@@ -459,6 +525,21 @@ const Sales = () => {
               Sales Invoices
             </button>
             <button
+              onClick={() => setActiveTab('unpaid')}
+              className={`pb-2.5 px-4 -mb-px transition-colors flex items-center space-x-1.5 ${
+                activeTab === 'unpaid'
+                  ? 'border-b-2 border-amber-500 text-amber-500 font-bold'
+                  : 'text-slate-400 hover:text-slate-600'
+              }`}
+            >
+              <span>Unpaid / Partial</span>
+              {unpaidSales.length > 0 && (
+                <span className="px-1.5 py-0.5 text-[10px] rounded-full bg-amber-500/20 text-amber-500 font-bold">
+                  {unpaidSales.length}
+                </span>
+              )}
+            </button>
+            <button
               onClick={() => setActiveTab('returns')}
               className={`pb-2.5 px-4 -mb-px transition-colors ${
                 activeTab === 'returns'
@@ -470,7 +551,7 @@ const Sales = () => {
             </button>
           </div>
 
-          {activeTab === 'history' ? (
+          {activeTab === 'history' || activeTab === 'unpaid' ? (
             <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800/80 rounded-2xl shadow-sm overflow-hidden">
               <div className="overflow-x-auto">
                 <table className="w-full text-left border-collapse">
@@ -479,8 +560,8 @@ const Sales = () => {
                       <th className="px-6 py-3.5 text-center w-12">
                         <input
                           type="checkbox"
-                          checked={sales.length > 0 && sales.every(s => selectedSaleIds.includes(s._id))}
-                          onChange={() => handleSelectAllSales(sales)}
+                          checked={displayedSales.length > 0 && displayedSales.every(s => selectedSaleIds.includes(s._id))}
+                          onChange={() => handleSelectAllSales(displayedSales)}
                           className="w-4 h-4 rounded text-primary-600 border-slate-300 dark:border-slate-800 focus:ring-primary-500 cursor-pointer"
                         />
                       </th>
@@ -490,8 +571,8 @@ const Sales = () => {
                       <th className="px-6 py-3.5">Products</th>
                       <th className="px-6 py-3.5">Date</th>
                       <th className="px-6 py-3.5 border-l border-slate-200 dark:border-slate-800">Time (AM/PM)</th>
-                      <th className="px-6 py-3.5">Payment Mode</th>
-                      <th className="px-6 py-3.5 text-right">Bill Total</th>
+                      <th className="px-6 py-3.5">Payment</th>
+                      <th className="px-6 py-3.5 text-right">Bill / Paid / Due</th>
                       <th className="px-6 py-3.5 text-right">Actions</th>
                     </tr>
                   </thead>
@@ -503,14 +584,24 @@ const Sales = () => {
                           <span>Loading sales log...</span>
                         </td>
                       </tr>
-                    ) : sales.length === 0 ? (
+                    ) : displayedSales.length === 0 ? (
                       <tr>
                         <td colSpan="10" className="text-center py-12 text-slate-400">
-                          No sales invoice history recorded. Check out items on the POS page.
+                          {activeTab === 'unpaid'
+                            ? 'All invoices are fully paid!'
+                            : 'No sales invoice history recorded. Check out items on the POS page.'}
                         </td>
                       </tr>
                     ) : (
-                      sales.map((sale) => (
+                      displayedSales.map((sale) => {
+                        const { paid, due, status } = getSalePaymentInfo(sale);
+                        const statusBadgeClass =
+                          status === 'Paid'
+                            ? 'bg-emerald-500/15 text-emerald-500'
+                            : status === 'Partial'
+                              ? 'bg-amber-500/15 text-amber-500'
+                              : 'bg-red-500/15 text-red-500';
+                        return (
                         <tr key={sale._id} className={`hover:bg-slate-50/50 dark:hover:bg-slate-800/30 transition-colors ${selectedSaleIds.includes(sale._id) ? 'bg-primary-500/5 dark:bg-primary-950/10' : ''}`}>
                           <td className="px-6 py-3.5 text-center w-12">
                             <input
@@ -531,18 +622,41 @@ const Sales = () => {
                           <td className="px-6 py-3.5">{formatIndianDate(sale.date)}</td>
                           <td className="px-6 py-3.5 border-l border-slate-200 dark:border-slate-800 whitespace-nowrap">{formatIndianTime(sale.date)}</td>
                           <td className="px-6 py-3.5">
-                            <span className="px-2 py-0.5 bg-slate-100 dark:bg-slate-800 rounded font-semibold text-[10px] uppercase text-slate-600 dark:text-slate-400">
-                              {sale.paymentMethod}
-                            </span>
+                            <div className="flex flex-col items-start gap-1">
+                              <span className={`px-2 py-0.5 rounded font-bold text-[10px] uppercase ${statusBadgeClass}`}>
+                                {status}
+                              </span>
+                              <span className="text-[10px] text-slate-400 uppercase font-semibold">
+                                {sale.paymentMethod}
+                              </span>
+                            </div>
                           </td>
-                          <td className="px-6 py-3.5 text-right font-bold text-slate-850 dark:text-slate-100">
-                            ₹{sale.grandTotal.toFixed(2)}
+                          <td className="px-6 py-3.5 text-right">
+                            <div className="font-bold text-slate-850 dark:text-slate-100">
+                              ₹{sale.grandTotal.toFixed(2)}
+                            </div>
+                            {due > 0 && (
+                              <div className="text-[10px] space-y-0.5 mt-0.5">
+                                <div className="text-emerald-500 font-semibold">Paid: ₹{paid.toFixed(2)}</div>
+                                <div className="text-amber-500 font-bold">Due: ₹{due.toFixed(2)}</div>
+                              </div>
+                            )}
                           </td>
-                          <td className="px-6 py-3.5 text-right space-x-1">
+                          <td className="px-6 py-3.5 text-right space-x-1 whitespace-nowrap">
+                            {due > 0 && (
+                              <button
+                                onClick={() => handleOpenRecordPayment(sale)}
+                                className="p-1.5 text-amber-500 hover:text-amber-400 hover:bg-amber-500/10 rounded-lg transition"
+                                title="Record Payment"
+                                id={`pay-invoice-${sale.invoiceNumber}`}
+                              >
+                                <Wallet size={15} />
+                              </button>
+                            )}
                             <button
                               onClick={() => handleOpenDetail(sale._id)}
                               className="p-1.5 text-slate-400 hover:text-primary-500 hover:bg-slate-100 dark:hover:bg-slate-800 rounded-lg transition"
-                              title="View Details"
+                              title="View Details & Payment Dates"
                               id={`view-invoice-${sale.invoiceNumber}`}
                             >
                               <Eye size={15} />
@@ -573,7 +687,8 @@ const Sales = () => {
                             </button>
                           </td>
                         </tr>
-                      ))
+                        );
+                      })
                     )}
                   </tbody>
                 </table>
@@ -1085,9 +1200,73 @@ const Sales = () => {
                 <span>Grand Total:</span>
                 <span className="text-primary-600 dark:text-primary-400">₹{selectedSale.grandTotal.toFixed(2)}</span>
               </div>
+              {(() => {
+                const { paid, due, status } = getSalePaymentInfo(selectedSale);
+                return (
+                  <div className="bg-slate-50 dark:bg-slate-950/60 border border-slate-200 dark:border-slate-800 rounded-xl p-3 space-y-1.5 text-xs">
+                    <div className="flex justify-between items-center">
+                      <span className="text-slate-400 font-semibold">Payment Status</span>
+                      <span className={`px-2 py-0.5 rounded font-bold text-[10px] uppercase ${
+                        status === 'Paid'
+                          ? 'bg-emerald-500/15 text-emerald-500'
+                          : status === 'Partial'
+                            ? 'bg-amber-500/15 text-amber-500'
+                            : 'bg-red-500/15 text-red-500'
+                      }`}>
+                        {status}
+                      </span>
+                    </div>
+                    <div className="flex justify-between text-emerald-500 font-semibold">
+                      <span>Total Paid</span>
+                      <span>₹{paid.toFixed(2)}</span>
+                    </div>
+                    <div className="flex justify-between text-amber-500 font-bold">
+                      <span>Remaining Due</span>
+                      <span>₹{due.toFixed(2)}</span>
+                    </div>
+                  </div>
+                );
+              })()}
+            </div>
+
+            {/* Payment Installments / Dates Record */}
+            <div className="space-y-2">
+              <p className="font-bold text-[10px] uppercase text-slate-450 tracking-wider">Payment Dates Record</p>
+              {selectedSale.paymentHistory && selectedSale.paymentHistory.length > 0 ? (
+                <div className="divide-y divide-slate-100 dark:divide-slate-800 border rounded-xl overflow-hidden bg-slate-50/20 dark:bg-slate-950/40 px-3 py-1 text-xs">
+                  {selectedSale.paymentHistory.map((p, idx) => (
+                    <div key={idx} className="py-2 flex items-center justify-between">
+                      <div>
+                        <p className="font-semibold text-slate-800 dark:text-slate-200">
+                          {formatIndianDate(p.date)} · {formatIndianTime(p.date)}
+                        </p>
+                        <span className="text-[10px] text-slate-400">
+                          Mode: {p.paymentMethod}{p.notes ? ` · ${p.notes}` : ''}
+                        </span>
+                      </div>
+                      <span className="font-bold text-emerald-500">+₹{Number(p.amount).toFixed(2)}</span>
+                    </div>
+                  ))}
+                </div>
+              ) : (
+                <p className="text-xs text-slate-400 italic">
+                  {getSalePaymentInfo(selectedSale).paid > 0
+                    ? `Paid ₹${getSalePaymentInfo(selectedSale).paid.toFixed(2)} on ${formatIndianDate(selectedSale.date)} via ${selectedSale.paymentMethod}`
+                    : 'No payments recorded yet (Unpaid).'}
+                </p>
+              )}
             </div>
 
             <div className="flex justify-end space-x-2 border-t pt-3 dark:border-slate-800">
+              {getSalePaymentInfo(selectedSale).due > 0 && (
+                <button
+                  onClick={() => handleOpenRecordPayment(selectedSale)}
+                  className="bg-amber-600 hover:bg-amber-500 text-white px-4 py-2 rounded-xl text-xs font-bold flex items-center space-x-1.5"
+                >
+                  <Wallet size={14} />
+                  <span>Record Payment</span>
+                </button>
+              )}
               <button
                 onClick={() => setShowDetailModal(false)}
                 className="bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700/80 text-slate-650 dark:text-slate-300 px-4 py-2 rounded-xl text-xs font-semibold"
@@ -1105,6 +1284,106 @@ const Sales = () => {
             </div>
           </div>
         )}
+      </Modal>
+
+      {/* RECORD PAYMENT MODAL */}
+      <Modal
+        isOpen={showPaymentModal && !!paymentTargetSale}
+        onClose={() => setShowPaymentModal(false)}
+        title="Record Customer Payment"
+        subtitle={paymentTargetSale ? `Invoice #${paymentTargetSale.invoiceNumber} · ${paymentTargetSale.customer?.name || ''}` : ''}
+        maxWidth="max-w-md"
+        showDefaultFooter={false}
+      >
+        {paymentTargetSale && (() => {
+          const { total, paid, due } = getSalePaymentInfo(paymentTargetSale);
+          return (
+            <form onSubmit={handleSubmitSalePayment} className="space-y-4 text-xs">
+              <div className="grid grid-cols-3 gap-2 bg-slate-950/60 border border-slate-800 rounded-xl p-3 text-center">
+                <div>
+                  <span className="text-[10px] text-slate-400 block">Bill Total</span>
+                  <span className="font-bold text-white text-sm">₹{total.toFixed(2)}</span>
+                </div>
+                <div>
+                  <span className="text-[10px] text-slate-400 block">Paid</span>
+                  <span className="font-bold text-emerald-500 text-sm">₹{paid.toFixed(2)}</span>
+                </div>
+                <div>
+                  <span className="text-[10px] text-slate-400 block">Remaining Due</span>
+                  <span className="font-bold text-amber-500 text-sm">₹{due.toFixed(2)}</span>
+                </div>
+              </div>
+
+              <div className="grid grid-cols-2 gap-3">
+                <div className="space-y-1">
+                  <label className="text-[10px] font-bold text-slate-400 uppercase tracking-wider block">Payment Date</label>
+                  <input
+                    type="date"
+                    required
+                    value={payDateInput}
+                    onChange={(e) => setPayDateInput(e.target.value)}
+                    className="w-full bg-slate-950 border border-slate-800 rounded-xl py-2 px-3 text-slate-200 focus:outline-none focus:border-primary-500"
+                  />
+                </div>
+                <div className="space-y-1">
+                  <label className="text-[10px] font-bold text-slate-400 uppercase tracking-wider block">Payment Mode</label>
+                  <select
+                    value={payModeInput}
+                    onChange={(e) => setPayModeInput(e.target.value)}
+                    className="w-full bg-slate-950 border border-slate-800 rounded-xl py-2 px-3 text-slate-200 focus:outline-none focus:border-primary-500"
+                  >
+                    <option value="Cash">Cash</option>
+                    <option value="UPI">UPI</option>
+                    <option value="Card">Card</option>
+                  </select>
+                </div>
+              </div>
+
+              <div className="space-y-1">
+                <label className="text-[10px] font-bold text-slate-400 uppercase tracking-wider block">Amount Received (₹)</label>
+                <input
+                  type="number"
+                  step="0.01"
+                  min="0.01"
+                  max={due}
+                  required
+                  value={payAmountInput}
+                  onChange={(e) => setPayAmountInput(e.target.value)}
+                  className="w-full bg-slate-950 border border-slate-800 rounded-xl py-2.5 px-3 text-sm font-bold text-white focus:outline-none focus:border-primary-500"
+                  placeholder={`Max ₹${due.toFixed(2)}`}
+                />
+              </div>
+
+              <div className="space-y-1">
+                <label className="text-[10px] font-bold text-slate-400 uppercase tracking-wider block">Notes (Optional)</label>
+                <input
+                  type="text"
+                  value={payNotesInput}
+                  onChange={(e) => setPayNotesInput(e.target.value)}
+                  className="w-full bg-slate-950 border border-slate-800 rounded-xl py-2 px-3 text-slate-200 focus:outline-none focus:border-primary-500"
+                  placeholder="e.g. Half payment / Final settlement"
+                />
+              </div>
+
+              <div className="flex justify-end space-x-2 pt-2 border-t border-slate-800">
+                <button
+                  type="button"
+                  onClick={() => setShowPaymentModal(false)}
+                  className="bg-slate-800 hover:bg-slate-700 text-slate-300 px-4 py-2 rounded-xl font-semibold"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  disabled={submittingPayment}
+                  className="bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 text-white px-5 py-2 rounded-xl font-bold"
+                >
+                  {submittingPayment ? 'Saving...' : 'Save Payment'}
+                </button>
+              </div>
+            </form>
+          );
+        })()}
       </Modal>
 
       {/* REFUND / RETURNS MODAL */}

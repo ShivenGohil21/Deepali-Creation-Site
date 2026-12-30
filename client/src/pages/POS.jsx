@@ -28,7 +28,8 @@ import {
   ShoppingBag,
   Printer,
   X,
-  UserPlus
+  UserPlus,
+  Clock
 } from 'lucide-react';
 
 const POS = () => {
@@ -225,9 +226,9 @@ const POS = () => {
         );
       }
 
-      // The local catalog is only for matching; stock is refreshed before adding.
+      // Use the already-loaded catalog item immediately; final stock is verified at checkout.
       if (prod) {
-        await handleGridAdd(prod);
+        await handleGridAdd(prod, true);
         return;
       }
 
@@ -340,6 +341,8 @@ const POS = () => {
       const sum = Number(payCash) + Number(payUpi) + Number(payCard);
       setAmountPaid(sum);
       setChangeReturned(0);
+    } else if (paymentMethod === 'Unpaid') {
+      setChangeReturned(0);
     } else {
       // UPI or Card
       setAmountPaid(totalPayable);
@@ -365,7 +368,7 @@ const POS = () => {
     setPayCash(0);
     setPayUpi(0);
     setPayCard(0);
-    setAmountPaid(totals.grandTotal);
+    setAmountPaid(paymentMethod === 'Unpaid' ? 0 : totals.grandTotal);
     setShowCheckout(true);
   };
 
@@ -822,12 +825,13 @@ const POS = () => {
               {/* Payment Method Selector */}
               <div className="space-y-1.5 text-xs">
                 <label className="text-[10px] font-bold text-slate-400 uppercase tracking-wider block">Select Payment Mode</label>
-                <div className="grid grid-cols-4 gap-2">
+                <div className="grid grid-cols-5 gap-2">
                   {[
                     { mode: 'Cash', icon: Banknote },
                     { mode: 'UPI', icon: Smartphone },
                     { mode: 'Card', icon: CreditCard },
-                    { mode: 'Mixed', icon: ShoppingBag }
+                    { mode: 'Mixed', icon: ShoppingBag },
+                    { mode: 'Unpaid', icon: Clock }
                   ].map(item => {
                     const Icon = item.icon;
                     return (
@@ -836,10 +840,12 @@ const POS = () => {
                         type="button"
                         onClick={() => {
                           setPaymentMethod(item.mode);
-                          setAmountPaid(totals.grandTotal);
+                          setAmountPaid(item.mode === 'Unpaid' ? 0 : totals.grandTotal);
                         }}
                         className={`py-3.5 rounded-xl border flex flex-col items-center justify-center font-bold space-y-1.5 transition ${paymentMethod === item.mode
-                            ? 'bg-primary-600 border-primary-600 text-white shadow-md'
+                            ? item.mode === 'Unpaid'
+                              ? 'bg-amber-600 border-amber-600 text-white shadow-md'
+                              : 'bg-primary-600 border-primary-600 text-white shadow-md'
                             : 'bg-slate-50 dark:bg-slate-950 text-slate-600 dark:text-slate-300 hover:bg-slate-100/60 border-slate-250 dark:border-slate-850'
                           }`}
                       >
@@ -853,22 +859,62 @@ const POS = () => {
 
               {/* Dynamic Payment Details configuration fields */}
               {paymentMethod === 'Cash' && (
-                <div className="grid grid-cols-2 gap-3 text-xs">
-                  <div className="space-y-1">
-                    <label className="text-[10px] font-bold text-slate-400 uppercase tracking-wider block">Cash Received (₹)</label>
-                    <input
-                      type="number"
-                      value={amountPaid || ''}
-                      onChange={(e) => setAmountPaid(Number(e.target.value))}
-                      className="w-full bg-slate-50 dark:bg-slate-950 border rounded-xl py-2 px-3 focus:outline-none"
-                      placeholder="0"
-                      id="checkout-cash-received-input"
-                    />
+                <div className="space-y-2 text-xs">
+                  <div className="grid grid-cols-2 gap-3">
+                    <div className="space-y-1">
+                      <label className="text-[10px] font-bold text-slate-400 uppercase tracking-wider block">Cash Received (₹)</label>
+                      <input
+                        type="number"
+                        min="0"
+                        value={amountPaid === 0 ? '' : amountPaid}
+                        onChange={(e) => setAmountPaid(Number(e.target.value) || 0)}
+                        className="w-full bg-slate-50 dark:bg-slate-950 border rounded-xl py-2 px-3 focus:outline-none"
+                        placeholder="0"
+                        id="checkout-cash-received-input"
+                      />
+                    </div>
+                    <div className="space-y-1 bg-slate-50 dark:bg-slate-950 border rounded-xl p-2.5 flex flex-col justify-center">
+                      <span className="text-[9px] text-slate-400 block font-bold">
+                        {Number(amountPaid) < totals.grandTotal ? 'Remaining Due (Half/Partial)' : 'Change Returned'}
+                      </span>
+                      <span className={`text-lg font-bold ${Number(amountPaid) < totals.grandTotal ? 'text-amber-500' : 'text-emerald-600'}`}>
+                        ₹{Number(amountPaid) < totals.grandTotal
+                          ? (totals.grandTotal - Number(amountPaid)).toFixed(2)
+                          : changeReturned.toFixed(2)}
+                      </span>
+                    </div>
                   </div>
-                  <div className="space-y-1 bg-slate-50 dark:bg-slate-950 border rounded-xl p-2.5 flex flex-col justify-center">
-                    <span className="text-[9px] text-slate-400 block font-bold">Change Returned</span>
-                    <span className="text-lg font-bold text-emerald-600">₹{changeReturned.toFixed(2)}</span>
+                </div>
+              )}
+
+              {paymentMethod === 'Unpaid' && (
+                <div className="bg-amber-500/5 border border-amber-500/30 p-3.5 rounded-2xl space-y-3 text-xs">
+                  <div className="grid grid-cols-2 gap-3">
+                    <div className="space-y-1">
+                      <label className="text-[10px] font-bold text-slate-400 uppercase tracking-wider block">
+                        Partial / Advance Paid (₹)
+                      </label>
+                      <input
+                        type="number"
+                        min="0"
+                        max={totals.grandTotal}
+                        value={amountPaid === 0 ? '' : amountPaid}
+                        onChange={(e) => setAmountPaid(Math.min(totals.grandTotal, Math.max(0, Number(e.target.value) || 0)))}
+                        className="w-full bg-white dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-xl py-2 px-3 focus:outline-none"
+                        placeholder="0 (Leave 0 for full unpaid)"
+                        id="checkout-unpaid-advance-input"
+                      />
+                    </div>
+                    <div className="space-y-1 bg-white dark:bg-slate-950 border border-amber-500/30 rounded-xl p-2.5 flex flex-col justify-center">
+                      <span className="text-[9px] text-amber-500 block font-bold uppercase">Remaining Due</span>
+                      <span className="text-lg font-bold text-amber-500">
+                        ₹{Math.max(0, totals.grandTotal - (Number(amountPaid) || 0)).toFixed(2)}
+                      </span>
+                    </div>
                   </div>
+                  <p className="text-[11px] text-amber-500/90 font-medium">
+                    This bill will be saved as {Number(amountPaid) > 0 ? 'Partial (Half Paid)' : 'Unpaid'} and added to {customer?.name || 'customer'}&apos;s due record.
+                  </p>
                 </div>
               )}
 
@@ -1020,6 +1066,12 @@ const POS = () => {
                   <span>Paid via {checkoutInvoice.paymentMethod}:</span>
                   <span>₹{checkoutInvoice.amountPaid.toFixed(2)}</span>
                 </div>
+                {(checkoutInvoice.dueAmount > 0 || checkoutInvoice.grandTotal - checkoutInvoice.amountPaid > 0) && (
+                  <div className="flex justify-between font-bold text-amber-600">
+                    <span>Remaining Due ({checkoutInvoice.paymentStatus || (checkoutInvoice.amountPaid > 0 ? 'Partial' : 'Unpaid')}):</span>
+                    <span>₹{(checkoutInvoice.dueAmount ?? Math.max(0, checkoutInvoice.grandTotal - checkoutInvoice.amountPaid)).toFixed(2)}</span>
+                  </div>
+                )}
                 {checkoutInvoice.changeReturned > 0 && (
                   <div className="flex justify-between text-slate-500 font-bold">
                     <span>Change:</span>
