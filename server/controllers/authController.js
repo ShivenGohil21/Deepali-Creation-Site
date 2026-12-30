@@ -23,8 +23,8 @@ const generateRefreshToken = (id) => {
 exports.login = async (req, res) => {
   const { username, password } = req.body;
 
-  // Validate email & password
-  if (!username || !password) {
+  // Validate username & password are non-empty strings (prevents NoSQL operator injection)
+  if (typeof username !== 'string' || typeof password !== 'string' || !username.trim() || !password) {
     return res.status(400).json({ success: false, message: 'Please provide username and password' });
   }
 
@@ -83,7 +83,7 @@ exports.login = async (req, res) => {
 exports.refreshToken = async (req, res) => {
   const { token } = req.body;
 
-  if (!token) {
+  if (typeof token !== 'string' || !token) {
     return res.status(400).json({ success: false, message: 'Refresh token is required' });
   }
 

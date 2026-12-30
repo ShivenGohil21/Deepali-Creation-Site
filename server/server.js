@@ -5,6 +5,12 @@ const dotenv = require('dotenv');
 const path = require('path');
 const connectDB = require('./config/db');
 const Product = require('./models/Product');
+const {
+  securityHeaders,
+  sanitizeInput,
+  authLimiter,
+  apiLimiter
+} = require('./middleware/security');
 
 // Load environment variables
 dotenv.config();
@@ -30,10 +36,41 @@ connectDB().then(async () => {
 
 const app = express();
 
-// Middlewares
-app.use(cors());
-app.use(express.json());
-app.use(express.urlencoded({ extended: true }));
+// Trust reverse proxy (Render/Vercel/Nginx) for accurate client IP & rate limiting
+app.set('trust proxy', 1);
+app.disable('x-powered-by');
+
+// Security headers
+app.use(securityHeaders);
+
+// CORS configuration (restrict to CORS_ORIGIN / CLIENT_URL when configured)
+const allowedOrigins = (process.env.CORS_ORIGIN || process.env.CLIENT_URL || '')
+  .split(',')
+  .map((origin) => origin.trim())
+  .filter(Boolean);
+
+app.use(
+  cors({
+    origin: (origin, callback) => {
+      if (!origin || allowedOrigins.length === 0 || allowedOrigins.includes(origin)) {
+        return callback(null, true);
+      }
+      return callback(Object.assign(new Error('Not allowed by CORS'), { status: 403 }));
+    },
+    methods: ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'],
+    allowedHeaders: ['Content-Type', 'Authorization']
+  })
+);
+
+// Body parsing with size limits & NoSQL injection sanitization
+app.use(express.json({ limit: '5mb' }));
+app.use(express.urlencoded({ extended: true, limit: '5mb' }));
+app.use(sanitizeInput);
+
+// Rate limiting
+app.use('/api/auth/login', authLimiter);
+app.use('/api/auth/refresh', authLimiter);
+app.use('/api', apiLimiter);
 
 if (process.env.NODE_ENV === 'development') {
   app.use(morgan('dev'));
